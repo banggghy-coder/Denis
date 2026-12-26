@@ -1,0 +1,6 @@
+{
+  "appId": "com.denis.hookgame",
+  "appName": "Крюк: Вокзал",
+  "webDir": "www",
+  "bundledWebRuntime": false
+}

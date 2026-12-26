@@ -1,0 +1,485 @@
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Крюк: Вокзал</title>
+<meta name="claude:search" content="Аркадная игра про зацеп на фоне города и вокзала: герой летит на крюке через пропасть, цепляется за кольца и за крыши проезжающих поездов, чтобы прокатиться дальше. Рядом патрулирует охрана с прожектором — задержись у неё в луче, и шкала подозрения заполнится, поймают. Вокруг силуэты магазинов, автобус, перрон вокзала. Управление одной кнопкой — зажал, раскачался или прокатился, отпустил. Тёмная графика на canvas, счёт за дальность и рекорд.">
+<style>
+  :root{
+    --bg-top:#0e1420; --bg-bot:#1b2436; --fg:#eef2fb; --muted:#8893a8;
+    --accent:#ffb347; --accent2:#5ad1c9; --danger:#ff5d6c; --rope:#d8dee8;
+    --susp:#ff5d6c;
+    color-scheme: dark;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0; background:var(--bg-bot); color:var(--fg);
+    font-family:'Space Grotesk',system-ui,sans-serif;
+    overflow:hidden; touch-action:none;
+    padding-left:max(16px, env(safe-area-inset-left,0px));
+    padding-right:max(16px, env(safe-area-inset-right,0px));
+  }
+  #stage{position:fixed; inset:0; touch-action:none}
+  canvas{display:block; width:100%; height:100%}
+
+  .hud{
+    position:fixed; top:calc(env(safe-area-inset-top,0px) + 14px);
+    left:0; right:0; display:flex; justify-content:space-between; align-items:flex-start;
+    padding-inline:max(16px, env(safe-area-inset-left,0px)) max(16px, env(safe-area-inset-right,0px));
+    pointer-events:none; font-variant-numeric:tabular-nums;
+  }
+  .hud .score{font-size:1.6rem; font-weight:700; letter-spacing:-.02em}
+  .hud .best{font-size:.85rem; color:var(--muted)}
+  .susp-wrap{width:140px; margin-top:.3rem}
+  .susp-label{font-size:.68rem; color:var(--muted); margin-bottom:3px; text-align:right}
+  .susp-bar{height:6px; border-radius:4px; background:rgba(255,255,255,.12); overflow:hidden}
+  .susp-bar > span{display:block; height:100%; width:0%; background:var(--susp); transition:width .08s linear}
+
+  .overlay{
+    position:fixed; inset:0; display:flex; align-items:center; justify-content:center;
+    background:radial-gradient(ellipse at 50% 30%, rgba(14,20,32,.55), rgba(14,20,32,.92));
+    text-align:center; padding:24px;
+  }
+  .overlay[hidden]{display:none}
+  .panel{max-width:360px; width:100%}
+  .panel h1{font-size:2rem; margin:0 0 .3rem; letter-spacing:-.02em}
+  .panel p{color:var(--muted); font-size:.92rem; line-height:1.5; margin:0 0 1.3rem}
+  .panel .big{font-size:3rem; font-weight:700; color:var(--accent); margin:.2rem 0}
+  .panel .sub{color:var(--muted); font-size:.85rem; margin-bottom:1.4rem}
+  .btn{
+    font:inherit; font-weight:700; font-size:1.05rem; padding:.85rem 1.6rem;
+    border-radius:999px; border:none; background:var(--accent); color:#1b1206;
+    cursor:pointer;
+  }
+  .btn:active{transform:scale(.97)}
+  .hint{
+    position:fixed; left:0; right:0; bottom:calc(env(safe-area-inset-bottom,0px) + 18px);
+    text-align:center; color:var(--muted); font-size:.8rem; pointer-events:none;
+  }
+</style>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&display=swap">
+
+<div id="stage">
+  <canvas id="c"></canvas>
+</div>
+
+<div class="hud">
+  <div>
+    <div class="score" id="scoreEl">0</div>
+    <div class="best" id="bestEl">рекорд 0</div>
+  </div>
+  <div class="susp-wrap">
+    <div class="susp-label" id="suspLabel">вне луча</div>
+    <div class="susp-bar"><span id="suspFill"></span></div>
+  </div>
+</div>
+
+<div class="hint" id="hint">Зажми экран, чтобы выстрелить крюком — отпусти, чтобы разжать хватку</div>
+
+<div class="overlay" id="startOverlay">
+  <div class="panel">
+    <h1>Крюк: Вокзал</h1>
+    <p>Впереди пропасть за городским вокзалом. Зажимай экран (или пробел), чтобы зацепиться крюком за ближайшее кольцо или за крышу проходящего поезда, и раскачайся или прокатись дальше. Держись подальше от луча прожектора охраны — заметят, шкала подозрения заполнится, и тебя поймают.</p>
+    <button class="btn" id="startBtn">Начать</button>
+  </div>
+</div>
+
+<div class="overlay" id="overOverlay" hidden>
+  <div class="panel">
+    <h1 id="overTitle">Сорвался</h1>
+    <div class="big" id="finalScore">0</div>
+    <div class="sub" id="finalBest">рекорд: 0</div>
+    <button class="btn" id="retryBtn">Ещё раз</button>
+  </div>
+</div>
+
+<script type="module">
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const scoreEl = document.getElementById('scoreEl');
+const bestEl = document.getElementById('bestEl');
+const hint = document.getElementById('hint');
+const startOverlay = document.getElementById('startOverlay');
+const overOverlay = document.getElementById('overOverlay');
+const overTitle = document.getElementById('overTitle');
+const finalScoreEl = document.getElementById('finalScore');
+const finalBestEl = document.getElementById('finalBest');
+const suspFill = document.getElementById('suspFill');
+const suspLabel = document.getElementById('suspLabel');
+
+let dpr = Math.max(1, window.devicePixelRatio || 1);
+let W = 0, H = 0;
+function resize(){
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = Math.round(W * dpr);
+  canvas.height = Math.round(H * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+window.addEventListener('resize', resize);
+resize();
+
+let best = 0;
+try { best = parseInt(localStorage.getItem('hookGame.best') || '0', 10) || 0; } catch(e) {}
+bestEl.textContent = `рекорд ${best}`;
+
+const GRAVITY = 1500;
+const MAX_ROPE = 260;
+const MIN_ROPE = 60;
+const PLAYER_R = 11;
+const ANCHOR_R = 9;
+const GRAB_CONE = 1.25;
+const SUSPICION_MAX = 2.4; // seconds of continuous exposure before caught
+
+const State = { START: 'start', PLAYING: 'playing', OVER: 'over' };
+let state = State.START;
+
+let player, anchors, trains, guards, cameraX, score, grapple, held, particles, shakeT, suspicion, caught;
+
+function rand(a, b){ return a + Math.random() * (b - a); }
+function clamp(v, lo, hi){ return Math.max(lo, Math.min(hi, v)); }
+
+function resetWorld(){
+  player = { x: 0, y: 0, vx: 220, vy: 0 };
+  cameraX = 0;
+  score = 0;
+  grapple = null; // { kind: 'anchor'|'train', anchor, len }
+  held = false;
+  particles = [];
+  shakeT = 0;
+  suspicion = 0;
+  caught = false;
+
+  anchors = [];
+  let ax = 260, ay = -40;
+  for (let i = 0; i < 90; i++){
+    anchors.push({ x: ax, y: ay });
+    ax += rand(170, 260);
+    ay = clamp(ay + rand(-90, 90), -220, 40);
+  }
+
+  // Trains: long moving platforms with a grab-ring on top, crossing the play band.
+  trains = [];
+  let tx = 900;
+  for (let i = 0; i < 18; i++){
+    const w = rand(260, 420);
+    trains.push({ x: tx, y: rand(-60, 10), w, h: 46, speed: rand(140, 220) * (Math.random() < .5 ? 1 : -1) });
+    tx += rand(700, 1000);
+  }
+
+  // Guards: fixed posts near the station with a sweeping spotlight cone.
+  guards = [];
+  let gx = 700;
+  for (let i = 0; i < 20; i++){
+    guards.push({ x: gx, y: 60, dir: 1, sweep: rand(0, Math.PI*2), range: 230, half: 0.42 });
+    gx += rand(500, 820);
+  }
+}
+
+function nearestReachableAnchor(){
+  let best = null, bestD = Infinity, bestKind = null, bestObj = null;
+
+  for (const a of anchors){
+    const dx = a.x - player.x, dy = a.y - player.y;
+    const d = Math.hypot(dx, dy);
+    if (d > MAX_ROPE || d < 4) continue;
+    const ang = Math.atan2(dy, dx);
+    if (Math.abs(ang) > GRAB_CONE && dx < 0) continue;
+    if (d < bestD){ bestD = d; best = { x: a.x, y: a.y }; bestKind = 'anchor'; bestObj = a; }
+  }
+
+  for (const t of trains){
+    const ringX = t.x + t.w/2, ringY = t.y - 6;
+    const dx = ringX - player.x, dy = ringY - player.y;
+    const d = Math.hypot(dx, dy);
+    if (d > MAX_ROPE || d < 4) continue;
+    const ang = Math.atan2(dy, dx);
+    if (Math.abs(ang) > GRAB_CONE && dx < 0) continue;
+    if (d < bestD){ bestD = d; best = { x: ringX, y: ringY }; bestKind = 'train'; bestObj = t; }
+  }
+
+  return best ? { point: best, kind: bestKind, obj: bestObj } : null;
+}
+
+function tryGrab(){
+  if (state !== State.PLAYING || grapple) return;
+  const found = nearestReachableAnchor();
+  if (!found) return;
+  const len = clamp(Math.hypot(found.point.x - player.x, found.point.y - player.y), MIN_ROPE, MAX_ROPE);
+  grapple = { kind: found.kind, obj: found.obj, len };
+  for (let i = 0; i < 10; i++){
+    particles.push({ x: found.point.x, y: found.point.y, vx: rand(-80,80), vy: rand(-120,-20), t: 0, life: .4, c: 'accent2' });
+  }
+}
+function release(){ grapple = null; }
+
+function grappleAnchorPoint(){
+  if (!grapple) return null;
+  if (grapple.kind === 'train'){
+    const t = grapple.obj;
+    return { x: t.x + t.w/2, y: t.y - 6 };
+  }
+  return { x: grapple.obj.x, y: grapple.obj.y };
+}
+
+function step(dt){
+  if (state !== State.PLAYING) return;
+
+  for (const t of trains){ t.x += t.speed * dt; }
+  for (const g of guards){ g.sweep += dt * 0.9 * g.dir; if (Math.abs(Math.sin(g.sweep)) > 0.98) g.dir *= 1; }
+
+  player.vy += GRAVITY * dt;
+  player.x += player.vx * dt;
+  player.y += player.vy * dt;
+
+  if (grapple){
+    const a = grappleAnchorPoint();
+    const dx = player.x - a.x, dy = player.y - a.y;
+    const d = Math.hypot(dx, dy) || 0.0001;
+    if (d > grapple.len){
+      const nx = dx / d, ny = dy / d;
+      player.x = a.x + nx * grapple.len;
+      player.y = a.y + ny * grapple.len;
+      const vr = player.vx * nx + player.vy * ny;
+      player.vx -= vr * nx;
+      player.vy -= vr * ny;
+    }
+    if (grapple.kind === 'train'){
+      // Riding a train: carried along at its speed in addition to the swing.
+      player.x += grapple.obj.speed * dt * 0.4;
+    }
+  }
+
+  const newScore = Math.max(score, Math.floor(player.x / 12));
+  if (newScore > score) score = newScore;
+  scoreEl.textContent = String(score);
+
+  cameraX += (player.x - 140 - cameraX) * Math.min(1, dt * 4);
+
+  // Guard spotlight detection.
+  let exposed = false;
+  for (const g of guards){
+    if (Math.abs(g.x - player.x) > g.range + 60) continue;
+    const beamAngle = Math.sin(g.sweep) * 1.1; // sweeps left-right
+    const dx = player.x - g.x, dy = player.y - g.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist > g.range) continue;
+    const angToPlayer = Math.atan2(dy, dx) - (-Math.PI/2);
+    const diff = Math.atan2(Math.sin(angToPlayer - beamAngle), Math.cos(angToPlayer - beamAngle));
+    if (Math.abs(diff) < g.half) exposed = true;
+  }
+  if (exposed){
+    suspicion = Math.min(SUSPICION_MAX, suspicion + dt);
+    suspLabel.textContent = 'в луче!';
+  } else {
+    suspicion = Math.max(0, suspicion - dt * 1.2);
+    suspLabel.textContent = suspicion > 0 ? 'скрылся' : 'вне луча';
+  }
+  suspFill.style.width = `${Math.round(suspicion / SUSPICION_MAX * 100)}%`;
+  if (suspicion >= SUSPICION_MAX){
+    caught = true;
+    gameOver();
+  }
+
+  if (Math.random() < 0.5){
+    particles.push({ x: player.x, y: player.y, vx: -player.vx*0.1, vy: -player.vy*0.1, t: 0, life: .35, c: 'accent' });
+  }
+  particles.forEach(p => { p.t += dt; p.x += p.vx*dt; p.y += p.vy*dt; });
+  particles = particles.filter(p => p.t < p.life);
+
+  if (shakeT > 0) shakeT -= dt;
+
+  if (player.y > 420 || player.x < cameraX - 200){
+    caught = false;
+    gameOver();
+  }
+}
+
+function gameOver(){
+  state = State.OVER;
+  shakeT = 0.25;
+  if (score > best){
+    best = score;
+    try { localStorage.setItem('hookGame.best', String(best)); } catch(e) {}
+  }
+  overTitle.textContent = caught ? 'Поймала охрана' : 'Сорвался';
+  finalScoreEl.textContent = String(score);
+  finalBestEl.textContent = `рекорд: ${best}`;
+  bestEl.textContent = `рекорд ${best}`;
+  overOverlay.hidden = false;
+  hint.style.visibility = 'hidden';
+}
+
+// Decorative city backdrop (buildings, bus, station canopy) — not interactive.
+function drawCityBackdrop(){
+  ctx.save();
+  ctx.globalAlpha = .22;
+  ctx.fillStyle = '#5ad1c9';
+  const baseY = 340;
+  for (let i = -2; i < 26; i++){
+    const bx = i * 240 + Math.floor(cameraX/240)*240;
+    const bh = 90 + ((i*37) % 5) * 22;
+    ctx.fillRect(bx, baseY - bh, 70, bh); // shop / building silhouette
+  }
+  ctx.restore();
+
+  ctx.save();
+  ctx.globalAlpha = .28;
+  ctx.fillStyle = '#8893a8';
+  for (let i = -1; i < 18; i++){
+    const bx = i * 430 + Math.floor(cameraX/430)*430 + 120;
+    ctx.fillRect(bx, baseY - 26, 86, 26); // bus silhouette
+    ctx.fillRect(bx + 10, baseY, 12, 8);
+    ctx.fillRect(bx + 64, baseY, 12, 8);
+  }
+  ctx.restore();
+}
+
+function draw(){
+  const sx = (shakeT > 0) ? rand(-4,4) : 0;
+  const sy = (shakeT > 0) ? rand(-4,4) : 0;
+
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#0e1420');
+  g.addColorStop(1, '#1b2436');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.save();
+  ctx.translate(-cameraX + W*0.28 - player.x + sx, H*0.42 - player.y + sy);
+
+  drawCityBackdrop();
+
+  ctx.fillStyle = 'rgba(0,0,0,.35)';
+  ctx.fillRect(cameraX - 400, 300, 2000, 800);
+
+  // Guard posts + spotlight cones.
+  for (const g2 of guards){
+    if (g2.x < cameraX - 400 || g2.x > cameraX + 1200) continue;
+    const beamAngle = Math.sin(g2.sweep) * 1.1 + (-Math.PI/2);
+    ctx.save();
+    ctx.translate(g2.x, g2.y);
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.arc(0, 0, g2.range, beamAngle - g2.half, beamAngle + g2.half);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(255,93,108,.14)';
+    ctx.fill();
+    ctx.fillStyle = '#ff5d6c';
+    ctx.beginPath();
+    ctx.arc(0, 0, 7, 0, Math.PI*2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Trains.
+  for (const t of trains){
+    if (t.x + t.w < cameraX - 400 || t.x > cameraX + 1200) continue;
+    ctx.fillStyle = '#2a3650';
+    ctx.fillRect(t.x, t.y, t.w, t.h);
+    ctx.fillStyle = '#5ad1c9';
+    for (let wx = t.x + 14; wx < t.x + t.w - 14; wx += 36){
+      ctx.fillRect(wx, t.y + 10, 20, 14);
+    }
+    // Grab-ring on the roof.
+    const ringX = t.x + t.w/2, ringY = t.y - 6;
+    ctx.beginPath();
+    ctx.arc(ringX, ringY, ANCHOR_R, 0, Math.PI*2);
+    ctx.fillStyle = (grapple && grapple.kind === 'train' && grapple.obj === t) ? '#ffb347' : '#cdd5e3';
+    ctx.fill();
+  }
+
+  // Anchors.
+  for (const a of anchors){
+    if (a.x < cameraX - 400 || a.x > cameraX + 1200) continue;
+    ctx.beginPath();
+    ctx.arc(a.x, a.y, ANCHOR_R + 4, 0, Math.PI*2);
+    ctx.strokeStyle = 'rgba(255,179,71,.25)';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(a.x, a.y, ANCHOR_R, 0, Math.PI*2);
+    ctx.fillStyle = (grapple && grapple.kind === 'anchor' && grapple.obj === a) ? '#ffb347' : '#cdd5e3';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(a.x, a.y, ANCHOR_R*0.4, 0, Math.PI*2);
+    ctx.fillStyle = '#1b2436';
+    ctx.fill();
+  }
+
+  if (grapple){
+    const a = grappleAnchorPoint();
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(player.x, player.y);
+    ctx.strokeStyle = '#d8dee8';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+  }
+
+  for (const p of particles){
+    ctx.globalAlpha = Math.max(0, 1 - p.t / p.life);
+    ctx.fillStyle = p.c === 'accent2' ? '#5ad1c9' : '#ffb347';
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 2.5, 0, Math.PI*2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  const ang = Math.atan2(player.vy, player.vx);
+  ctx.save();
+  ctx.translate(player.x, player.y);
+  ctx.rotate(ang * 0.25);
+  ctx.beginPath();
+  ctx.arc(0, 0, PLAYER_R, 0, Math.PI*2);
+  ctx.fillStyle = state === State.OVER ? '#ff5d6c' : '#eef2fb';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(-PLAYER_R*0.6, 0);
+  ctx.lineTo(-PLAYER_R*1.8, -PLAYER_R*0.5);
+  ctx.lineTo(-PLAYER_R*1.8, PLAYER_R*0.5);
+  ctx.closePath();
+  ctx.fillStyle = '#ffb347';
+  ctx.fill();
+  ctx.restore();
+
+  ctx.restore();
+}
+
+let last = performance.now();
+function loop(now){
+  const dt = Math.min(0.033, (now - last) / 1000);
+  last = now;
+  step(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+
+function startGame(){
+  resetWorld();
+  state = State.PLAYING;
+  startOverlay.hidden = true;
+  overOverlay.hidden = true;
+  hint.style.visibility = 'visible';
+}
+
+document.getElementById('startBtn').addEventListener('click', startGame);
+document.getElementById('retryBtn').addEventListener('click', startGame);
+
+function pointerDown(e){
+  held = true;
+  if (state === State.PLAYING) tryGrab();
+  e.preventDefault();
+}
+function pointerUp(){ held = false; release(); }
+document.getElementById('stage').addEventListener('pointerdown', pointerDown, { passive:false });
+window.addEventListener('pointerup', pointerUp);
+window.addEventListener('pointercancel', pointerUp);
+window.addEventListener('keydown', e => {
+  if (e.code === 'Space' && !e.repeat){ held = true; if (state === State.PLAYING) tryGrab(); e.preventDefault(); }
+});
+window.addEventListener('keyup', e => {
+  if (e.code === 'Space'){ held = false; release(); }
+});
+
+resetWorld();
+draw();
+requestAnimationFrame(loop);
+</script>
